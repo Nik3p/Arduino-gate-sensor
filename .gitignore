@@ -1,0 +1,35 @@
+# Secrets
+.env
+arduino_secrets.h
+fid.txt
+google-services.json
+gatemonitor-*.json
+*adminsdk*.json
+service-account*.json
+*.jks
+*.keystore
+keystore.properties
+
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# Android
+Android app/.gradle/
+.idea/
+Android app/build/
+Android app/app/build/
+local.properties
+Android app/.kotlin/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+
+# OS
+.DS_Store
+Thumbs.db
+
+.vscode
