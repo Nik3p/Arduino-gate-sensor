@@ -17,6 +17,7 @@ import firebase_admin
 from firebase_admin import credentials, messaging
 from flask import Flask, request, abort
 from dotenv import load_dotenv
+import time
 
 # Anchor paths to this file so the server works from any CWD.
 BASE_DIR = Path(__file__).resolve().parent
@@ -63,14 +64,13 @@ def clear_fid(dead_fid):
     if load_fid() == dead_fid:
         FID_PATH.unlink(missing_ok=True)
 
-def send_push(fid,text):
+def send_push(fid,body,ts):
 
     # fid= replaces the deprecated token= (needs firebase-admin >= 7.5).
     message = messaging.Message(
-        notification = messaging.Notification(
-            title = "door",
-            body = text
-        ),
+        notification = messaging.Notification(title = "door", body = body),
+        data = {"state": body, "ts": str(ts)},
+
         fid = fid
     )
 
@@ -120,11 +120,13 @@ def event():
         abort(400)
     print(body)
 
+    ts = int(time.time())
+
     fid = load_fid()
     if not fid:
         # No FID yet means the app hasn't registered.
         abort(503)
-    send_push(fid, body)
+    send_push(fid, body,ts)
     return 'OK'
 
 if __name__ == "__main__":

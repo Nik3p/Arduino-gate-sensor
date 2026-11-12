@@ -5,6 +5,7 @@ import android.util.Log;
 import androidx.annotation.NonNull;
 
 import com.google.firebase.messaging.FirebaseMessagingService;
+import com.google.firebase.messaging.RemoteMessage;
 
 import java.io.IOException;
 
@@ -51,6 +52,11 @@ public class MyFirebaseService extends FirebaseMessagingService {
 
         // Send the Firebase Installation ID to your app server.
         sendRegistrationToServer(installationId);
+    }
+
+    @Override
+    public void onMessageReceived(@NonNull RemoteMessage remoteMessage) {
+        Log.d("GATE", "received: " + remoteMessage.getData());
     }
 
 }
