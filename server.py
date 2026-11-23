@@ -15,9 +15,10 @@ from pathlib import Path
 import hmac
 import firebase_admin
 from firebase_admin import credentials, messaging
-from flask import Flask, request, abort
+from flask import Flask, request, abort, jsonify
 from dotenv import load_dotenv
 import time
+import db
 
 # Anchor paths to this file so the server works from any CWD.
 BASE_DIR = Path(__file__).resolve().parent
@@ -38,6 +39,7 @@ cred = credentials.Certificate(str(key_path))
 firebase_admin.initialize_app(cred)
 
 app = Flask(__name__)
+db.init_db()
 
 def secret_ok(provided, expected):
     # compare_digest avoids timing leaks; encode() compares bytes.
@@ -68,9 +70,13 @@ def send_push(fid,body,ts):
 
     # fid= replaces the deprecated token= (needs firebase-admin >= 7.5).
     message = messaging.Message(
-        notification = messaging.Notification(title = "door", body = body),
+        notification = messaging.Notification(title = "GATE", body = body),
+        
         data = {"state": body, "ts": str(ts)},
-
+        android = messaging.AndroidConfig(
+            priority = "high",
+            notification = messaging.AndroidNotification(channel_id = "gate_events"),
+        ),
         fid = fid
     )
 
@@ -114,23 +120,48 @@ def event():
     if not secret_ok(token,SECRET):
         abort(401)
 
-    body = request.get_data(as_text=True)
+    state = request.get_data(as_text=True)
     # Sketch sends exact uppercase bodies; anything else is a bug/abuse.
-    if body not in ("OPEN", "CLOSED"):
+    if state not in ("OPEN", "CLOSED"):
         abort(400)
-    print(body)
+    print(state)
 
     ts = int(time.time())
+    db.add_event(state,ts)
 
     fid = load_fid()
     if not fid:
         # No FID yet means the app hasn't registered.
         abort(503)
-    send_push(fid, body,ts)
+    send_push(fid, state,ts)
+
     return 'OK'
+
+@app.get("/state")
+def state():
+    registerToken = request.headers.get("X-Register-Token")
+    if not secret_ok(registerToken,RSECRET):
+        abort(401)
+
+    event = db.latest_event()
+    if event is None:
+        return jsonify({"state": "UNKNOWN", "ts": None})
+    return jsonify(event)
+
+@app.get("/events")
+def events():
+    registerToken = request.headers.get("X-Register-Token")
+    if not secret_ok(registerToken,RSECRET):
+        abort(401)
+
+    limit = request.args.get("limit", 50, type=int)
+    limit = max(1, min(limit, 200))
+    return jsonify(db.recent_events(limit))
+
 
 if __name__ == "__main__":
     # waitress is a real WSGI server; app.run is dev-only.
     from waitress import serve
     # LAN: all interfaces. Behind a VPS proxy, bind 127.0.0.1.
     serve(app, host="0.0.0.0", port=5000, threads=4)
+    

@@ -26,4 +26,12 @@ def add_event(state,ts):
         conn.execute("INSERT INTO events (state,ts) VALUES (?, ?)", (state,ts))
         conn.execute("DELETE FROM events WHERE id NOT IN ( SELECT id FROM events ORDER BY id DESC LIMIT ?)",(MAX_EVENTS,))
         
-    
+def latest_event():
+    with closing(_connect()) as conn:
+        row = conn.execute("SELECT state, ts FROM events ORDER BY id DESC LIMIT 1").fetchone()
+        return dict(row) if row else None
+
+def recent_events(limit):
+    with closing(_connect()) as conn:
+        rows = conn.execute("SELECT state, ts FROM events ORDER by id DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]

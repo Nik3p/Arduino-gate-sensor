@@ -33,3 +33,4 @@ captures/
 Thumbs.db
 
 .vscode
+events.db*

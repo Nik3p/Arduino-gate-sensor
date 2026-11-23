@@ -1,3 +1,14 @@
 <resources>
-    <string name="app_name">gate_sensor</string>
+    <string name="app_name">Gate Monitor</string>
+    <string name="gate_title">Gate monitor</string>
+    <string name="recent_activity">Recent activity</string>
+    <string name="no_events">No events yet</string>
+    <string name="refresh_failed">Couldn\'t refresh</string>
+    <string name="state_open">OPEN</string>
+    <string name="state_closed">CLOSED</string>
+    <string name="state_unknown">UNKNOWN</string>
+    <string name="subtitle_open">Gate is open</string>
+    <string name="subtitle_closed">Gate is closed</string>
+    <string name="subtitle_unknown">No data yet</string>
+    <string name="updated">Updated %1$s</string>
 </resources>

@@ -2,4 +2,7 @@
 <resources>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+    <color name="gate_open">#D84315</color>
+    <color name="gate_closed">#2E7D32</color>
+    <color name="gate_unknown">#757575</color>
 </resources>

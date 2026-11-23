@@ -57,6 +57,7 @@ public class MyFirebaseService extends FirebaseMessagingService {
     @Override
     public void onMessageReceived(@NonNull RemoteMessage remoteMessage) {
         Log.d("GATE", "received: " + remoteMessage.getData());
+        GateRepository.getInstance().refresh();
     }
 
 }
