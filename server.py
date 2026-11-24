@@ -1,7 +1,9 @@
 """Gate sensor backend.
 
-Receives OPEN/CLOSED events from the Arduino on /event and forwards them to the
-Android app via FCM. /register stores the app's Firebase Installation ID (FID).
+Receives OPEN/CLOSED events from the Arduino on /event, stores them in SQLite
+(db.py), and forwards them to the Android app via FCM. /register stores the
+app's Firebase Installation ID (FID). /state and /events let the app read the
+stored history.
 
 Env vars (from .env next to this file):
   GATE_SECRET           shared token for /event
@@ -24,6 +26,9 @@ import db
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 
+# Two separate secrets on purpose: the Arduino writes events with SECRET, the
+# app registers and reads with RSECRET. RSECRET ships inside the APK, so it must
+# never be able to post fake gate events.
 SECRET = os.environ["GATE_SECRET"]
 RSECRET = os.environ["GATE_REGISTER_SECRET"]
 
@@ -39,7 +44,7 @@ cred = credentials.Certificate(str(key_path))
 firebase_admin.initialize_app(cred)
 
 app = Flask(__name__)
-db.init_db()
+db.init_db()  # once at startup; safe to run again (IF NOT EXISTS)
 
 def secret_ok(provided, expected):
     # compare_digest avoids timing leaks; encode() compares bytes.
@@ -68,6 +73,9 @@ def clear_fid(dead_fid):
 
 def send_push(fid,body,ts):
 
+    # notification: the system draws the popup when the app is in the background.
+    # data: lets the app refresh when it is open. Not data-only, because that
+    # depends on the app being woken up to show anything.
     # fid= replaces the deprecated token= (needs firebase-admin >= 7.5).
     message = messaging.Message(
         notification = messaging.Notification(title = "GATE", body = body),
@@ -75,6 +83,8 @@ def send_push(fid,body,ts):
         data = {"state": body, "ts": str(ts)},
         android = messaging.AndroidConfig(
             priority = "high",
+            # Must match GateNotifications.CHANNEL_ID in the app, or the push
+            # silently falls back to FCM's default channel.
             notification = messaging.AndroidNotification(channel_id = "gate_events"),
         ),
         fid = fid
@@ -126,7 +136,10 @@ def event():
         abort(400)
     print(state)
 
+    # The server stamps the time because the Arduino has no clock.
     ts = int(time.time())
+    # Store first, push second: history survives a failed push (503/502 below
+    # describe the push, not the stored event).
     db.add_event(state,ts)
 
     fid = load_fid()
@@ -145,6 +158,7 @@ def state():
 
     event = db.latest_event()
     if event is None:
+        # Empty database. The app maps this UNKNOWN reply to "no data".
         return jsonify({"state": "UNKNOWN", "ts": None})
     return jsonify(event)
 
@@ -155,6 +169,8 @@ def events():
         abort(401)
 
     limit = request.args.get("limit", 50, type=int)
+    # Clamp so a client can't ask for 0, a negative number, or the whole table.
+    # 200 matches MAX_EVENTS in db.py.
     limit = max(1, min(limit, 200))
     return jsonify(db.recent_events(limit))
 
@@ -163,5 +179,6 @@ if __name__ == "__main__":
     # waitress is a real WSGI server; app.run is dev-only.
     from waitress import serve
     # LAN: all interfaces. Behind a VPS proxy, bind 127.0.0.1.
+    # 4 threads is why db.py opens one connection per call: SQLite connections
+    # can't be shared across threads.
     serve(app, host="0.0.0.0", port=5000, threads=4)
-    
