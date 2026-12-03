@@ -21,6 +21,7 @@ from flask import Flask, request, abort, jsonify
 from dotenv import load_dotenv
 import time
 import db
+import threading
 
 # Anchor paths to this file so the server works from any CWD.
 BASE_DIR = Path(__file__).resolve().parent
@@ -46,9 +47,46 @@ firebase_admin.initialize_app(cred)
 app = Flask(__name__)
 db.init_db()  # once at startup; safe to run again (IF NOT EXISTS)
 
+CHECK_INTERVAL_S = 30
+HEARTBEAT_TIMEOUT_S = 180
+
+SENSOR_LOCK = threading.Lock()
+
+SENSOR_STATE = {
+    "last_seen": time.monotonic(),
+    "online": True
+}
+
+def mark_seen():
+    with SENSOR_LOCK:
+        was_offline = not SENSOR_STATE["online"]
+        SENSOR_STATE["last_seen"] = time.monotonic()
+        SENSOR_STATE["online"] = True
+
+    return was_offline
+
+def check_once():
+    was_offline = False
+    with SENSOR_LOCK:
+        if SENSOR_STATE["online"] and (time.monotonic() - SENSOR_STATE["last_seen"] > HEARTBEAT_TIMEOUT_S) :
+            SENSOR_STATE["online"] = False
+            was_offline = True
+
+    if was_offline:
+        notify("Sensor","No signal from the gate sensor for 3 minutes")
+
+def checker():
+    while True:
+        try:
+            check_once()
+        except Exception as e:
+            print(f"Checker failed: {e}")
+
+        time.sleep(CHECK_INTERVAL_S)
+
 def secret_ok(provided, expected):
     # compare_digest avoids timing leaks; encode() compares bytes.
-    if provided is None:
+    if not provided or not expected:
         return False
     return hmac.compare_digest(provided.encode(), expected.encode())
 
@@ -71,39 +109,56 @@ def clear_fid(dead_fid):
     if load_fid() == dead_fid:
         FID_PATH.unlink(missing_ok=True)
 
-def send_push(fid,body,ts):
-
-    # notification: the system draws the popup when the app is in the background.
-    # data: lets the app refresh when it is open. Not data-only, because that
-    # depends on the app being woken up to show anything.
-    # fid= replaces the deprecated token= (needs firebase-admin >= 7.5).
-    message = messaging.Message(
-        notification = messaging.Notification(title = "GATE", body = body),
-        
-        data = {"state": body, "ts": str(ts)},
-        android = messaging.AndroidConfig(
-            priority = "high",
-            # Must match GateNotifications.CHANNEL_ID in the app, or the push
-            # silently falls back to FCM's default channel.
-            notification = messaging.AndroidNotification(channel_id = "gate_events"),
-        ),
-        fid = fid
-    )
-
+# Used to send a push notification via FCM
+def notify(title, body, data = None):
+    #Loads the fid, builds and sends a message inside the try block so it catches all errors
     try:
+        fid = load_fid()
+        if not fid:
+            print("No device registered, event stored but no push sent")
+            return False
+        
+        message = messaging.Message(
+            notification = messaging.Notification(title = title, body = body),
+                
+            data = data,
+            android = messaging.AndroidConfig(
+                priority = "high",
+                # Must match GateNotifications.CHANNEL_ID in the app, or the push
+                # silently falls back to FCM's default channel.
+                notification = messaging.AndroidNotification(channel_id = "gate_events"),
+            ),
+            fid = fid
+            )
+
         response = messaging.send(message)
+        print('Successfully sent message:', response)
+        return True
     except messaging.UnregisteredError as e:
         # Dead FID can't recover alone; clear it so the app re-registers.
         print(f"FID is no longer registered, clearing it: {e}")
         clear_fid(fid)
-        abort(410)
     except Exception as e:
-        # Other failures are transient/upstream; surface as 502.
-        print(f"Push failed: {e}")
-        abort(502)
+        print(f"Push failed: {e}")    
 
-    print('Successfully sent message:', response)
+    return False
+ 
+def send_push(body,ts):
+    # Wrapper for notify, only used for gate events
+    notify("GATE", body, {"state": body, "ts": str(ts)})
 
+@app.post("/heartbeat")
+def heartbeat():
+    token = request.headers.get("X-Token")
+    if not secret_ok(token,SECRET):
+        abort(401)
+
+    if mark_seen():
+        notify("Sensor","Sensor is back online")
+
+    return "OK"
+
+        
 @app.get("/health")
 def health():
     # Unauthenticated on purpose: liveness only, exposes nothing.
@@ -136,17 +191,17 @@ def event():
         abort(400)
     print(state)
 
+    # event counts as a sign of life
+    mark_seen()
+
     # The server stamps the time because the Arduino has no clock.
     ts = int(time.time())
+
     # Store first, push second: history survives a failed push (503/502 below
     # describe the push, not the stored event).
     db.add_event(state,ts)
 
-    fid = load_fid()
-    if not fid:
-        # No FID yet means the app hasn't registered.
-        abort(503)
-    send_push(fid, state,ts)
+    send_push(state,ts)
 
     return 'OK'
 
@@ -178,6 +233,9 @@ def events():
 if __name__ == "__main__":
     # waitress is a real WSGI server; app.run is dev-only.
     from waitress import serve
+
+    threading.Thread(target=checker,daemon=True).start()
+
     # LAN: all interfaces. Behind a VPS proxy, bind 127.0.0.1.
     # 4 threads is why db.py opens one connection per call: SQLite connections
     # can't be shared across threads.

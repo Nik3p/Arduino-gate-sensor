@@ -14,7 +14,78 @@ int currentState;
 unsigned long lastWifiAttempt = 0;
 const unsigned long WIFI_RETRY_MS = 10000;
 
+const unsigned long HEARTBEAT_INTERVAL_MS = 60000UL;
+unsigned long lastHeartbeat = 0;
+
 WiFiClient client;
+
+bool postRequest(const char* path, const char* body ) {
+  char buffer[64];
+  char temp;
+  int i=0;
+
+  if (client.connect(SECRET_SERVER_IP, 5000)) {
+    client.print("POST ");
+    client.print(path);
+    client.print(" HTTP/1.1\r\n");
+    client.print("Host: ");
+    client.print(SECRET_SERVER_IP);
+    client.print(":5000\r\n");
+    client.print("X-Token: ");
+    client.print(SECRET_TOKEN);
+    client.print("\r\n");
+    client.print("Content-Type: text/plain\r\n");
+    client.print("Connection: close\r\n");
+    client.print("Content-Length: ");
+    client.print(strlen(body));
+    client.print("\r\n\r\n");
+    client.print(body);
+
+    // Read the reply before stop(): the R4 modem can drop the POST if the socket closes early.
+    unsigned long start = millis();
+    while ((client.connected() || client.available()) && millis() - start < 3000) {
+      if (client.available()) { 
+        temp = client.read();
+        if (temp == '\n') {
+          break;
+        }
+        else if (i < 63 && temp != '\r') {
+          buffer[i] = temp;
+          i++;
+        }
+      }
+    }
+    buffer[i] = '\0';
+
+    if (i == 0) {
+      client.stop();
+      return false;
+    }
+
+    int code = 0;
+    if (strncmp(buffer, "HTTP/", 5) == 0) {
+      const char *space = strchr(buffer, ' ');
+      if (space != nullptr) {
+        code = atoi(space + 1);
+      }
+    }
+
+    client.stop();
+
+    if (code < 200 || code >= 300) {
+      Serial.print("HTTP status: ");
+      Serial.println(code);
+      return false;
+    }
+    return true;
+  }
+  Serial.println("Connect to client failed");
+  return false;
+}
+
+bool postEvent(const char* msg) {
+  return postRequest("/event", msg);
+}
 
 void setup() {
   Serial.begin(9600);
@@ -27,6 +98,9 @@ void setup() {
     status = WiFi.begin(ssid, pass);
     delay(4000);
   }
+  
+  postRequest("/heartbeat", "");
+  lastHeartbeat = millis();
 }
 
 void loop() {
@@ -37,7 +111,7 @@ void loop() {
       lastWifiAttempt = now;
       WiFi.begin(ssid, pass);
     }
-    return;                 // don't try to send while offline
+    return; // don't try to send while offline
   }
   currentState = digitalRead(SENSOR_PIN);
 
@@ -48,34 +122,22 @@ void loop() {
 
     if (currentState != lastState) {
       const char* msg = (currentState == HIGH) ? "OPEN" : "CLOSED";
-      if (client.connect(SECRET_SERVER_IP, 5000)) {
-        client.print("POST /event HTTP/1.1\r\n");
-        client.print("Host: ");
-        client.print(SECRET_SERVER_IP);
-        client.print(":5000\r\n");
-        client.print("X-Token: ");
-        client.print(SECRET_TOKEN);
-        client.print("\r\n");
-        client.print("Content-Type: text/plain\r\n");
-        client.print("Connection: close\r\n");
-        client.print("Content-Length: ");
-        client.print(strlen(msg));
-        client.print("\r\n\r\n");
-        client.print(msg);
 
-        // Read the reply before stop(): the R4 modem can drop the POST if the socket closes early.
-        unsigned long start = millis();
-        while (client.connected() && millis() - start < 3000) {
-          while (client.available()) {
-            Serial.write(client.read());
-          }
-        }
-        client.stop();
-       
+      if (postEvent(msg)) {
         lastState = currentState;
-        Serial.println();
-        Serial.println(msg);
       }
+
+      Serial.println();
+      Serial.println(msg);
+    }
+  }
+
+  //Heartbeat post
+  if (millis() - lastHeartbeat > HEARTBEAT_INTERVAL_MS) { 
+    lastHeartbeat = millis();
+
+    if (!postRequest("/heartbeat", "")) {
+      Serial.println("Heartbeat failed");
     }
   }
  
