@@ -45,12 +45,14 @@ cred = credentials.Certificate(str(key_path))
 firebase_admin.initialize_app(cred)
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 1024
 db.init_db()  # once at startup; safe to run again (IF NOT EXISTS)
 
 CHECK_INTERVAL_S = 30
 HEARTBEAT_TIMEOUT_S = 180
 
 SENSOR_LOCK = threading.Lock()
+FID_LOCK = threading.Lock()
 
 SENSOR_STATE = {
     "last_seen": time.monotonic(),
@@ -91,9 +93,10 @@ def secret_ok(provided, expected):
     return hmac.compare_digest(provided.encode(), expected.encode())
 
 def save_fid(fid):
-    tmp = FID_PATH.with_suffix(".tmp")
-    tmp.write_text(fid)
-    os.replace(tmp, FID_PATH)    # temp + replace: readers never see a partial FID
+    with FID_LOCK:
+        tmp = FID_PATH.with_suffix(".tmp")
+        tmp.write_text(fid)
+        os.replace(tmp, FID_PATH)    # temp + replace: readers never see a partial FID
 
 def load_fid() -> str | None:
     # Missing/empty file means "no device registered".
@@ -106,8 +109,9 @@ def load_fid() -> str | None:
 
 def clear_fid(dead_fid):
     # Idempotent: safe if another request already deleted it.
-    if load_fid() == dead_fid:
-        FID_PATH.unlink(missing_ok=True)
+    with FID_LOCK:
+        if load_fid() == dead_fid:
+            FID_PATH.unlink(missing_ok=True)
 
 # Used to send a push notification via FCM
 def notify(title, body, data = None):
@@ -239,4 +243,5 @@ if __name__ == "__main__":
     # LAN: all interfaces. Behind a VPS proxy, bind 127.0.0.1.
     # 4 threads is why db.py opens one connection per call: SQLite connections
     # can't be shared across threads.
-    serve(app, host="0.0.0.0", port=5000, threads=4)
+    serve(app, host=os.environ.get("BIND_HOST", "127.0.0.1"), port=5000, threads=4,
+      max_request_body_size=1024)

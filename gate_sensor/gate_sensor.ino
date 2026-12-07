@@ -1,5 +1,6 @@
 // Reed switch on D2 (INPUT_PULLUP): HIGH = open, LOW = closed.
 #include "WiFiS3.h"
+#include "WiFiSSLClient.h"
 #include "arduino_secrets.h"
 
 char ssid[] = SECRET_SSID;
@@ -17,20 +18,33 @@ const unsigned long WIFI_RETRY_MS = 10000;
 const unsigned long HEARTBEAT_INTERVAL_MS = 60000UL;
 unsigned long lastHeartbeat = 0;
 
-WiFiClient client;
+WiFiSSLClient client;
+
+// Every serial line is prefixed with uptime in seconds, so the 60 s heartbeat
+// cadence, retries and reconnects are readable in the monitor.
+void logPrefix() {
+  Serial.print('[');
+  Serial.print(millis() / 1000);
+  Serial.print("s] ");
+}
+
+void logMsg(const char* msg) {
+  logPrefix();
+  Serial.println(msg);
+}
 
 bool postRequest(const char* path, const char* body ) {
   char buffer[64];
   char temp;
   int i=0;
 
-  if (client.connect(SECRET_SERVER_IP, 5000)) {
+  if (client.connect(SECRET_SERVER_HOST, 443)) {
     client.print("POST ");
     client.print(path);
     client.print(" HTTP/1.1\r\n");
     client.print("Host: ");
-    client.print(SECRET_SERVER_IP);
-    client.print(":5000\r\n");
+    client.print(SECRET_SERVER_HOST);
+    client.print("\r\n");
     client.print("X-Token: ");
     client.print(SECRET_TOKEN);
     client.print("\r\n");
@@ -43,7 +57,7 @@ bool postRequest(const char* path, const char* body ) {
 
     // Read the reply before stop(): the R4 modem can drop the POST if the socket closes early.
     unsigned long start = millis();
-    while ((client.connected() || client.available()) && millis() - start < 3000) {
+    while ((client.connected() || client.available()) && millis() - start < 5000) {
       if (client.available()) { 
         temp = client.read();
         if (temp == '\n') {
@@ -73,13 +87,14 @@ bool postRequest(const char* path, const char* body ) {
     client.stop();
 
     if (code < 200 || code >= 300) {
+      logPrefix();
       Serial.print("HTTP status: ");
       Serial.println(code);
       return false;
     }
     return true;
   }
-  Serial.println("Connect to client failed");
+  logMsg("Connect to client failed");
   return false;
 }
 
@@ -98,8 +113,18 @@ void setup() {
     status = WiFi.begin(ssid, pass);
     delay(4000);
   }
-  
-  postRequest("/heartbeat", "");
+
+  logMsg("WiFi connected");
+  Serial.print("IP: ");
+  Serial.println(WiFi.localIP());
+  Serial.print("Server: ");
+  Serial.println(SECRET_SERVER_HOST);
+
+  if (postRequest("/heartbeat", "")) {
+    logMsg("Heartbeat OK");
+  } else {
+    logMsg("Heartbeat failed");
+  }
   lastHeartbeat = millis();
 }
 
@@ -109,6 +134,7 @@ void loop() {
   if (WiFi.status() != WL_CONNECTED) {
     if (now - lastWifiAttempt >= WIFI_RETRY_MS) {
       lastWifiAttempt = now;
+      logMsg("WiFi lost, reconnecting");
       WiFi.begin(ssid, pass);
     }
     return; // don't try to send while offline
@@ -125,10 +151,12 @@ void loop() {
 
       if (postEvent(msg)) {
         lastState = currentState;
+        logMsg(msg);
+      } else {
+        logPrefix();
+        Serial.print(msg);
+        Serial.println(" not sent, will retry");
       }
-
-      Serial.println();
-      Serial.println(msg);
     }
   }
 
@@ -136,8 +164,10 @@ void loop() {
   if (millis() - lastHeartbeat > HEARTBEAT_INTERVAL_MS) { 
     lastHeartbeat = millis();
 
-    if (!postRequest("/heartbeat", "")) {
-      Serial.println("Heartbeat failed");
+    if (postRequest("/heartbeat", "")) {
+      logMsg("Heartbeat OK");
+    } else {
+      logMsg("Heartbeat failed");
     }
   }
  
